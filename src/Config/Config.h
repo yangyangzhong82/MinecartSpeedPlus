@@ -2,12 +2,38 @@
 
 #include "ll/api/io/LogLevel.h"
 #include <string>
+#include <vector>
 
 namespace my_mod {} // namespace my_mod
 
+struct MinecartStopPoint {
+    bool  enabled        = true;
+    int   dimensionId    = 0;    // 主世界=0, 下界=1, 末地=2
+    float x              = 0.0f;
+    float y              = 0.0f;
+    float z              = 0.0f;
+    float radius         = 1.5f;
+    int   stopTicks      = 60;   // 60 tick = 3 秒
+    bool  horizontalOnly = true; // 仅按 XZ 判断距离
+};
 
 struct Config {
     int              version  = 1;
-    ll::io::LogLevel logLevel = ll::io::LogLevel::Info; // 日志等级
-    std::string      language = "zh_CN";                // 语言设置
+    ll::io::LogLevel logLevel = ll::io::LogLevel::Info;
+    std::string      language = "zh_CN";
+
+    bool  minecartAutoPilotEnabled      = true;
+    bool  minecartRequireNoPassenger    = true;
+    bool  minecartStopWhenPlayerNearby  = true;
+    bool  minecartIgnoreSimulatedPlayer = true;
+    float minecartPlayerDetectRadius    = 24.0f;
+    float minecartAutoDriveSpeed        = 0.18f;
+    float minecartRememberMinSpeed      = 0.02f;
+    float minecartStartWhenSpeedBelow   = 0.005f;
+
+    bool minecartKeepTickingWithoutPlayers = false;
+    int  minecartTickingAreaRefreshTicks   = 100;
+
+    bool                          minecartRouteStopEnabled = false;
+    std::vector<MinecartStopPoint> minecartStopPoints;
 };

@@ -3,6 +3,7 @@
 #include "ll/api/mod/RegisterHelper.h"
 #include "Config/ConfigManager.h"
 #include "I18n/I18n.h"
+#include "mod/MinecartController.h"
 
 namespace my_mod {
 ll::io::Logger& logger = Entry::getInstance().getSelf().getLogger();
@@ -41,11 +42,18 @@ bool Entry::load() {
 
 bool Entry::enable() {
     getSelf().getLogger().debug("Enabling...");
+    if (!MinecartController::getInstance().enable()) {
+        getSelf().getLogger().error("Failed to enable MinecartController");
+        return false;
+    }
     return true;
 }
 
 bool Entry::disable() {
     getSelf().getLogger().debug("Disabling...");
+    if (!MinecartController::getInstance().disable()) {
+        getSelf().getLogger().warn("Failed to disable MinecartController cleanly");
+    }
     logger.info(tr("plugin.unloaded"));
     return true;
 }
