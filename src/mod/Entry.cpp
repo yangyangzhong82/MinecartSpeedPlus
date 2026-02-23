@@ -3,6 +3,7 @@
 #include "ll/api/mod/RegisterHelper.h"
 #include "Config/ConfigManager.h"
 #include "I18n/I18n.h"
+#include "mod/CommandManager.h"
 #include "mod/MinecartController.h"
 
 namespace my_mod {
@@ -44,6 +45,10 @@ bool Entry::enable() {
     getSelf().getLogger().debug("Enabling...");
     if (!MinecartController::getInstance().enable()) {
         getSelf().getLogger().error("Failed to enable MinecartController");
+        return false;
+    }
+    if (!CommandManager::getInstance().registerCommands()) {
+        getSelf().getLogger().error("Failed to register commands");
         return false;
     }
     return true;

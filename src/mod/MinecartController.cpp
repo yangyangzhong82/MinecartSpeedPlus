@@ -1,6 +1,7 @@
 #include "mod/MinecartController.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "Config/ConfigManager.h"
 #include "ll/api/event/EventBus.h"
@@ -132,29 +133,20 @@ LL_TYPE_INSTANCE_HOOK(
         return;
     }
 
-    if (nearby) {
-        return;
-    }
-
     updateRememberedDirection(*this);
 
-    Vec3  current          = this->getPosDelta();
-    Vec3  currentHorizontal = flattenHorizontal(current);
-    float restartThreshold = normalizePositive(cfg.minecartStartWhenSpeedBelow, 0.005f);
-
-    if (currentHorizontal.lengthSquared() >= restartThreshold * restartThreshold) {
+    auto direction = getBestMoveDirection(*this);
+    if (!direction) {
         return;
     }
 
-    auto remembered = MinecartController::getInstance().tryGetRememberedDirection(this->getOrCreateUniqueID());
-    if (!remembered) {
-        return;
-    }
-
+    Vec3 current = this->getPosDelta();
     float driveSpeed = normalizePositive(cfg.minecartAutoDriveSpeed, 0.18f);
-    Vec3  targetDelta = *remembered * driveSpeed;
+    Vec3  targetDelta = *direction * driveSpeed;
     targetDelta.y = current.y;
     setMinecartDelta(*this, targetDelta);
+
+    MinecartController::getInstance().rememberDirection(this->getOrCreateUniqueID(), *direction);
 }
 
 MinecartController& MinecartController::getInstance() {
@@ -203,6 +195,8 @@ bool MinecartController::disable() {
     logger.info("Minecart auto pilot disabled");
     return true;
 }
+
+void MinecartController::resetRouteRuntimeState() { mRouteStates.clear(); }
 
 bool MinecartController::processRouteStop(Minecart& cart) {
     auto const& cfg = ConfigManager::getInstance().get();

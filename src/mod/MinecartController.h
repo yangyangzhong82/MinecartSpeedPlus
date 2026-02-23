@@ -19,6 +19,7 @@ public:
 
     bool enable();
     bool disable();
+    void resetRouteRuntimeState();
 
     void onLevelTick(ll::event::world::LevelTickEvent& event);
 
