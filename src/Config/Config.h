@@ -28,6 +28,14 @@ struct Config {
     bool  minecartIgnoreSimulatedPlayer = true;
     float minecartPlayerDetectRadius    = 24.0f;
     float minecartAutoDriveSpeed        = 0.18f;
+    float minecartRailSpeedNormal       = 0.0f;
+    float minecartRailSpeedPowered      = 0.0f;
+    float minecartRailSpeedDetector     = 0.0f;
+    float minecartRailSpeedActivator    = 0.0f;
+    float minecartCurveSpeedLimit       = 0.28f;
+    float minecartTurnDetectMinSpeed    = 0.08f;
+    float minecartTurnDominantAxisRatio = 1.35f;
+    float minecartTurnResidualKeepRatio = 0.18f;
     float minecartRememberMinSpeed      = 0.02f;
     float minecartStartWhenSpeedBelow   = 0.005f;
 
