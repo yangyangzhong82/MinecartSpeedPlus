@@ -4,6 +4,8 @@
 #include <functional>
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "ConfigSerialization.h"
@@ -12,6 +14,55 @@
 #include "mod/Gloabl.h"
 
 namespace my_mod {
+
+namespace {
+
+constexpr std::string_view kDefaultRouteId = "default";
+
+void normalizeRouteConfig(Config& cfg) {
+    if (cfg.minecartDefaultRouteId.empty()) {
+        cfg.minecartDefaultRouteId = std::string(kDefaultRouteId);
+    }
+    if (cfg.minecartEditingRouteId.empty()) {
+        cfg.minecartEditingRouteId = cfg.minecartDefaultRouteId;
+    }
+
+    std::unordered_set<std::string> routeIds;
+    routeIds.reserve(cfg.minecartRoutes.size());
+
+    for (auto& route : cfg.minecartRoutes) {
+        std::string base = route.routeId.empty() ? cfg.minecartDefaultRouteId : route.routeId;
+        std::string id   = base;
+        int         idx  = 2;
+        while (routeIds.contains(id)) {
+            id = base + "_" + std::to_string(idx++);
+        }
+        route.routeId = id;
+        routeIds.insert(id);
+    }
+
+    auto hasRouteId = [&](std::string const& routeId) -> bool {
+        for (auto const& route : cfg.minecartRoutes) {
+            if (route.routeId == routeId) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (!cfg.minecartRoutes.empty()) {
+        if (!hasRouteId(cfg.minecartDefaultRouteId)) {
+            cfg.minecartDefaultRouteId = cfg.minecartRoutes.front().routeId;
+        }
+        if (!hasRouteId(cfg.minecartEditingRouteId)) {
+            cfg.minecartEditingRouteId = cfg.minecartDefaultRouteId;
+        }
+    } else {
+        cfg.minecartEditingRouteId = cfg.minecartDefaultRouteId;
+    }
+}
+
+} // namespace
 
 ConfigManager& ConfigManager::getInstance() {
     static ConfigManager instance;
@@ -27,6 +78,7 @@ bool ConfigManager::load(const std::string& path) {
     std::ifstream file(path);
     if (!file.is_open()) {
         logger.info(tr("config.not_found", path));
+        normalizeRouteConfig(*mConfig);
         return save();
     }
 
@@ -41,6 +93,8 @@ bool ConfigManager::load(const std::string& path) {
         logger.error(tr("config.parse_error", e.what()));
         return false;
     }
+
+    normalizeRouteConfig(*mConfig);
 
     nlohmann::json defaultJson = Config{};
     std::function<void(
@@ -87,9 +141,10 @@ bool ConfigManager::save() {
             return false;
         }
 
-        auto boolText = [](bool value) { return value ? "true" : "false"; };
+        normalizeRouteConfig(*mConfig);
 
-        nlohmann::json stopPointsJson = mConfig->minecartStopPoints;
+        auto boolText = [](bool value) { return value ? "true" : "false"; };
+        nlohmann::json routesJson = mConfig->minecartRoutes;
 
         std::ostringstream out;
         out << "{\n"
@@ -138,26 +193,34 @@ bool ConfigManager::save() {
             << "    \"minecartTickingAreaRefreshTicks\": " << mConfig->minecartTickingAreaRefreshTicks << ",\n\n"
             << "    // 是否启用路径停靠点：进入指定点后停车 stopTicks，再自动启动\n"
             << "    \"minecartRouteStopEnabled\": " << boolText(mConfig->minecartRouteStopEnabled) << ",\n\n"
-            << "    // 停靠点列表（可配置多个）\n"
-            << "    // 字段说明：\n"
-            << "    // enabled: 是否启用该点\n"
-            << "    // dimensionId: 维度（主世界=0, 下界=1, 末地=2）\n"
-            << "    // x/y/z: 停靠点坐标\n"
-            << "    // radius: 触发半径（方块）\n"
-            << "    // stopTicks: 停车时长（20 tick = 1 秒）\n"
-            << "    // horizontalOnly: true 时仅按 XZ 距离判断\n"
-            << "    // 示例：\n"
-            << "    // {\n"
-            << "    //   \"enabled\": true,\n"
-            << "    //   \"dimensionId\": 0,\n"
-            << "    //   \"x\": 100.0,\n"
-            << "    //   \"y\": 64.0,\n"
-            << "    //   \"z\": -30.0,\n"
-            << "    //   \"radius\": 2.0,\n"
-            << "    //   \"stopTicks\": 100,\n"
-            << "    //   \"horizontalOnly\": true\n"
-            << "    // }\n"
-            << "    \"minecartStopPoints\": " << stopPointsJson.dump(4) << "\n"
+            << "    // 路径是否按站点顺序运行\n"
+            << "    \"minecartRouteSequentialEnabled\": " << boolText(mConfig->minecartRouteSequentialEnabled)
+            << ",\n\n"
+            << "    // 是否只允许单方向运行（禁止逆行）\n"
+            << "    \"minecartRouteSingleDirection\": " << boolText(mConfig->minecartRouteSingleDirection) << ",\n\n"
+            << "    // 到达终点站后是否自动清除矿车\n"
+            << "    \"minecartRouteClearMinecartAtEnd\": " << boolText(mConfig->minecartRouteClearMinecartAtEnd)
+            << ",\n\n"
+            << "    // 玩家靠近站点时，是否从上一站自动发出空矿车\n"
+            << "    \"minecartStationAutoDispatchEnabled\": " << boolText(mConfig->minecartStationAutoDispatchEnabled)
+            << ",\n\n"
+            << "    // 触发自动发车的玩家检测半径（方块）\n"
+            << "    \"minecartStationDetectRadius\": " << mConfig->minecartStationDetectRadius << ",\n\n"
+            << "    // 站点附近已有矿车时，不再发车；该值为检测半径（方块）\n"
+            << "    \"minecartStationCartCheckRadius\": " << mConfig->minecartStationCartCheckRadius << ",\n\n"
+            << "    // 同一站点自动发车冷却（tick）\n"
+            << "    \"minecartStationDispatchCooldownTicks\": " << mConfig->minecartStationDispatchCooldownTicks
+            << ",\n\n"
+            << "    // 默认线路 ID（未绑定矿车会使用该线路）\n"
+            << "    \"minecartDefaultRouteId\": \"" << mConfig->minecartDefaultRouteId << "\",\n\n"
+            << "    // 当前编辑线路 ID（point 命令作用对象）\n"
+            << "    \"minecartEditingRouteId\": \"" << mConfig->minecartEditingRouteId << "\",\n\n"
+            << "    // 未绑定路线的矿车是否自动走默认线路\n"
+            << "    \"minecartUnboundUseDefaultRoute\": " << boolText(mConfig->minecartUnboundUseDefaultRoute)
+            << ",\n\n"
+            << "    // 多线路配置（每条线路含 routeId 与 points）\n"
+            << "    // points 字段结构：enabled/dimensionId/x/y/z/radius/stopTicks/horizontalOnly\n"
+            << "    \"minecartRoutes\": " << routesJson.dump(4) << "\n"
             << "}\n";
 
         file << out.str();

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
+#include <sstream>
 #include <string_view>
 
 #include "Config/ConfigManager.h"
@@ -12,6 +14,7 @@
 #include "mc/deps/ecs/gamerefs_entity/EntityContext.h"
 #include "mc/deps/vanilla_components/StateVectorComponent.h"
 #include "mc/entity/utilities/RailMovementUtility.h"
+#include "mc/nbt/CompoundTag.h"
 #include "mc/world/actor/Actor.h"
 #include "mc/world/actor/ActorCategory.h"
 #include "mc/world/actor/ActorType.h"
@@ -142,6 +145,140 @@ void dampResidualAxisSpeed(Vec3& delta, float residualKeepRatio) {
     } else if (absZ > absX) {
         delta.x *= residualKeepRatio;
     }
+}
+
+constexpr std::string_view kDefaultRouteId = "default";
+
+struct RouteView {
+    std::string_view                    routeId;
+    bool                                enabled;
+    std::vector<MinecartStopPoint> const* points;
+};
+
+std::string_view routeIdOrDefault(std::string const& routeId) {
+    return routeId.empty() ? kDefaultRouteId : std::string_view(routeId);
+}
+
+std::string resolveDefaultRouteId(Config const& cfg) {
+    if (!cfg.minecartDefaultRouteId.empty()) {
+        return cfg.minecartDefaultRouteId;
+    }
+    if (!cfg.minecartRoutes.empty()) {
+        return std::string(routeIdOrDefault(cfg.minecartRoutes.front().routeId));
+    }
+    return std::string(kDefaultRouteId);
+}
+
+std::optional<RouteView> findRouteById(Config const& cfg, std::string_view routeId) {
+    for (auto const& route : cfg.minecartRoutes) {
+        std::string_view currentId = routeIdOrDefault(route.routeId);
+        if (currentId == routeId) {
+            return RouteView{currentId, route.enabled, &route.points};
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<RouteView> collectAllRoutes(Config const& cfg) {
+    std::vector<RouteView> routes;
+    routes.reserve(cfg.minecartRoutes.size());
+    for (auto const& route : cfg.minecartRoutes) {
+        routes.push_back(RouteView{routeIdOrDefault(route.routeId), route.enabled, &route.points});
+    }
+    return routes;
+}
+
+std::vector<int> collectActiveRoutePointIndices(std::vector<MinecartStopPoint> const& points) {
+    std::vector<int> route;
+    route.reserve(points.size());
+    for (size_t i = 0; i < points.size(); ++i) {
+        if (points[i].enabled) {
+            route.emplace_back(static_cast<int>(i));
+        }
+    }
+    return route;
+}
+
+int findRoutePosition(std::vector<int> const& route, int pointIndex) {
+    auto it = std::find(route.begin(), route.end(), pointIndex);
+    if (it == route.end()) {
+        return -1;
+    }
+    return static_cast<int>(std::distance(route.begin(), it));
+}
+
+std::string makeStationKey(std::string_view routeId, int dimensionId, int routePos) {
+    return std::string(routeId) + "|" + std::to_string(dimensionId) + "|" + std::to_string(routePos);
+}
+
+std::optional<Minecart*> findNearestMinecart(Actor& actor, float radius) {
+    float safeRadius = normalizePositive(radius, 4.0f);
+    Vec3  range{safeRadius, safeRadius, safeRadius};
+    AABB  box{actor.getPosition() - range, actor.getPosition() + range};
+
+    auto carts = actor.getDimensionBlockSource().getEntities(box, 0.0f, ActorType::Minecart, false);
+
+    Minecart* nearest       = nullptr;
+    float     nearestDistSq = std::numeric_limits<float>::max();
+    for (Actor* candidate : carts) {
+        if (!candidate || !candidate->hasCategory(ActorCategory::Minecart)) {
+            continue;
+        }
+        float distSq = (candidate->getPosition() - actor.getPosition()).lengthSquared();
+        if (distSq <= safeRadius * safeRadius && distSq < nearestDistSq) {
+            nearest       = static_cast<Minecart*>(candidate);
+            nearestDistSq = distSq;
+        }
+    }
+    if (!nearest) {
+        return std::nullopt;
+    }
+    return nearest;
+}
+
+bool isPointWithinRadius(Vec3 const& pos, MinecartStopPoint const& point, float radius) {
+    Vec3 delta{pos.x - point.x, pos.y - point.y, pos.z - point.z};
+    delta.y = 0.0f;
+    return delta.lengthSquared() <= radius * radius;
+}
+
+bool hasNearbyMinecartAtPoint(BlockSource& region, MinecartStopPoint const& point, float radius) {
+    Vec3 range{radius, radius, radius};
+    Vec3 center{point.x, point.y, point.z};
+    AABB box{center - range, center + range};
+    auto carts = region.getEntities(box, 0.0f, ActorType::Minecart, false);
+    for (Actor* actor : carts) {
+        if (!actor || !actor->hasCategory(ActorCategory::Minecart)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+std::optional<Minecart*> spawnEmptyMinecart(BlockSource& region, Vec3 const& spawnPos, Vec3 const& initialDelta) {
+    std::ostringstream snbt;
+    snbt << "{identifier:\"minecraft:minecart\",Pos:[" << spawnPos.x << "," << spawnPos.y << "," << spawnPos.z
+         << "],Motion:[" << initialDelta.x << "," << initialDelta.y << "," << initialDelta.z
+         << "],Rotation:[0.0f,0.0f]}";
+
+    auto nbt = CompoundTag::fromSnbt(snbt.str());
+    if (!nbt) {
+        return std::nullopt;
+    }
+
+    auto actorRef = region.spawnActor(nbt.value());
+    if (!actorRef) {
+        return std::nullopt;
+    }
+
+    Actor& actor = actorRef.value();
+    if (!actor.hasCategory(ActorCategory::Minecart)) {
+        actor.remove();
+        return std::nullopt;
+    }
+
+    return static_cast<Minecart*>(&actor);
 }
 
 bool isInsideStopPoint(Vec3 const& pos, int dimensionId, MinecartStopPoint const& point) {
@@ -377,28 +514,74 @@ bool MinecartController::disable() {
 
     mLastDirections.clear();
     mRouteStates.clear();
+    mCartRouteBindings.clear();
+    mStationDispatchCooldowns.clear();
     mEnabled = false;
     logger.info("Minecart auto pilot disabled");
     return true;
 }
 
-void MinecartController::resetRouteRuntimeState() { mRouteStates.clear(); }
+void MinecartController::resetRouteRuntimeState() {
+    mRouteStates.clear();
+    mStationDispatchCooldowns.clear();
+}
 
 bool MinecartController::processRouteStop(Minecart& cart) {
     auto const& cfg = ConfigManager::getInstance().get();
     auto const  id  = cart.getOrCreateUniqueID();
 
-    if (!cfg.minecartRouteStopEnabled || cfg.minecartStopPoints.empty()) {
+    if (!cfg.minecartRouteStopEnabled || cfg.minecartRoutes.empty()) {
+        mRouteStates.erase(id);
+        return false;
+    }
+
+    std::optional<std::string> boundRouteId = tryGetBoundRouteId(id);
+    std::optional<RouteView>   routeView;
+
+    if (boundRouteId) {
+        routeView = findRouteById(cfg, *boundRouteId);
+    }
+
+    if (!routeView) {
+        if (boundRouteId) {
+            mCartRouteBindings.erase(id);
+        }
+        if (!cfg.minecartUnboundUseDefaultRoute) {
+            mRouteStates.erase(id);
+            return false;
+        }
+
+        std::string defaultRouteId = resolveDefaultRouteId(cfg);
+        routeView = findRouteById(cfg, defaultRouteId);
+    }
+
+    if (!routeView || !routeView->enabled || routeView->points->empty()) {
+        mRouteStates.erase(id);
+        return false;
+    }
+
+    auto const& points = *routeView->points;
+    auto        route  = collectActiveRoutePointIndices(points);
+    if (route.empty()) {
         mRouteStates.erase(id);
         return false;
     }
 
     auto& state = mRouteStates[id];
-    if (state.insideLastTick.size() != cfg.minecartStopPoints.size()) {
-        state.insideLastTick.assign(cfg.minecartStopPoints.size(), false);
+    if (state.routeId != routeView->routeId || state.insideLastTick.size() != points.size()) {
+        state.routeId           = std::string(routeView->routeId);
+        state.insideLastTick.assign(points.size(), false);
         state.remainingStopTicks = 0;
         state.activePointIndex   = -1;
         state.hasResumeDirection = false;
+        state.routeInitialized   = false;
+        state.lastRoutePos       = -1;
+        state.routeDirection     = 1;
+    }
+    if (state.lastRoutePos < 0 || state.lastRoutePos >= static_cast<int>(route.size())) {
+        state.routeInitialized = false;
+        state.lastRoutePos     = -1;
+        state.routeDirection   = 1;
     }
 
     if (state.remainingStopTicks > 0) {
@@ -419,14 +602,67 @@ bool MinecartController::processRouteStop(Minecart& cart) {
     Vec3 pos = cart.getPosition();
     int  dim = static_cast<int>(cart.getDimensionId());
 
-    for (size_t i = 0; i < cfg.minecartStopPoints.size(); ++i) {
-        auto const& point = cfg.minecartStopPoints[i];
+    for (size_t i = 0; i < points.size(); ++i) {
+        auto const& point = points[i];
         bool inside = isInsideStopPoint(pos, dim, point);
         bool enter  = inside && !state.insideLastTick[i];
         state.insideLastTick[i] = inside;
 
         if (!enter) {
             continue;
+        }
+
+        if (cfg.minecartRouteSequentialEnabled) {
+            int routePos = findRoutePosition(route, static_cast<int>(i));
+            if (routePos >= 0) {
+                if (!state.routeInitialized) {
+                    state.routeInitialized = true;
+                    state.lastRoutePos     = routePos;
+                    state.routeDirection   = 1;
+                } else {
+                    int  nextForwardPos = state.lastRoutePos + 1;
+                    int  nextBackwardPos = state.lastRoutePos - 1;
+                    bool validHop       = false;
+
+                    if (cfg.minecartRouteSingleDirection) {
+                        if (routePos == nextForwardPos) {
+                            validHop = true;
+                            state.routeDirection = 1;
+                        }
+                    } else {
+                        if (routePos == nextForwardPos) {
+                            validHop = true;
+                            state.routeDirection = 1;
+                        } else if (routePos == nextBackwardPos) {
+                            validHop = true;
+                            state.routeDirection = -1;
+                        }
+                    }
+
+                    if (!validHop) {
+                        setMinecartDelta(cart, Vec3::ZERO());
+                        return true;
+                    }
+
+                    state.lastRoutePos = routePos;
+
+                    bool atTerminal = state.routeDirection >= 0
+                                    ? routePos == static_cast<int>(route.size()) - 1
+                                    : routePos == 0;
+                    if (atTerminal && cfg.minecartRouteClearMinecartAtEnd) {
+                        cart.remove();
+                        mRouteStates.erase(id);
+                        mLastDirections.erase(id);
+                        mCartRouteBindings.erase(id);
+                        return true;
+                    }
+                    if (atTerminal) {
+                        state.routeInitialized = false;
+                        state.lastRoutePos     = -1;
+                        state.routeDirection   = 1;
+                    }
+                }
+            }
         }
 
         state.remainingStopTicks = normalizePositive(point.stopTicks, 60);
@@ -446,8 +682,144 @@ bool MinecartController::processRouteStop(Minecart& cart) {
     return false;
 }
 
+void MinecartController::onStationDispatchTick(Level& level) {
+    auto const& cfg = ConfigManager::getInstance().get();
+
+    for (auto it = mStationDispatchCooldowns.begin(); it != mStationDispatchCooldowns.end();) {
+        if (--it->second <= 0) {
+            it = mStationDispatchCooldowns.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (!cfg.minecartAutoPilotEnabled || !cfg.minecartRouteStopEnabled || !cfg.minecartStationAutoDispatchEnabled) {
+        return;
+    }
+
+    auto routes = collectAllRoutes(cfg);
+    if (routes.empty()) {
+        return;
+    }
+
+    float detectRadius    = normalizePositive(cfg.minecartStationDetectRadius, 6.0f);
+    float cartCheckRadius = normalizePositive(cfg.minecartStationCartCheckRadius, 6.0f);
+    int   cooldownTicks   = normalizePositive(cfg.minecartStationDispatchCooldownTicks, 100);
+
+    level.forEachPlayer([&](Player& player) {
+        if (player.isSpectator()) {
+            return true;
+        }
+        if (cfg.minecartIgnoreSimulatedPlayer && player.isSimulated()) {
+            return true;
+        }
+
+        int   dim       = static_cast<int>(player.getDimensionId());
+        Vec3  playerPos = player.getPosition();
+        auto& region    = player.getDimensionBlockSource();
+
+        bool dispatched = false;
+        for (auto const& routeView : routes) {
+            if (dispatched) {
+                break;
+            }
+            if (!routeView.enabled || !routeView.points || routeView.points->empty()) {
+                continue;
+            }
+
+            auto const& points = *routeView.points;
+            auto        route  = collectActiveRoutePointIndices(points);
+            if (route.size() < 2) {
+                continue;
+            }
+
+            for (size_t routePos = 0; routePos < route.size(); ++routePos) {
+                int pointIndex = route[routePos];
+                auto const& station = points[static_cast<size_t>(pointIndex)];
+                if (station.dimensionId != dim) {
+                    continue;
+                }
+                if (!isPointWithinRadius(playerPos, station, detectRadius)) {
+                    continue;
+                }
+
+                std::string stationKey = makeStationKey(routeView.routeId, dim, static_cast<int>(routePos));
+                if (mStationDispatchCooldowns.contains(stationKey)) {
+                    continue;
+                }
+                if (hasNearbyMinecartAtPoint(region, station, cartCheckRadius)) {
+                    continue;
+                }
+
+                int prevRoutePos = static_cast<int>(routePos) - 1;
+                if (prevRoutePos < 0) {
+                    if (cfg.minecartRouteSingleDirection) {
+                        continue;
+                    }
+                    prevRoutePos = static_cast<int>(routePos) + 1;
+                    if (prevRoutePos >= static_cast<int>(route.size())) {
+                        continue;
+                    }
+                }
+
+                int prevPointIndex = route[static_cast<size_t>(prevRoutePos)];
+                auto const& prevPoint = points[static_cast<size_t>(prevPointIndex)];
+                if (prevPoint.dimensionId != dim) {
+                    continue;
+                }
+                if (hasNearbyMinecartAtPoint(region, prevPoint, cartCheckRadius)) {
+                    continue;
+                }
+
+                Vec3 spawnPos{prevPoint.x, prevPoint.y + 0.1f, prevPoint.z};
+                Vec3 targetPos{station.x, station.y, station.z};
+                Vec3 direction = flattenHorizontal(targetPos - spawnPos);
+                if (direction.lengthSquared() < 1.0e-6f) {
+                    continue;
+                }
+                direction = direction.normalized();
+
+                float speed = normalizePositive(cfg.minecartAutoDriveSpeed, 0.18f);
+                Vec3  initialDelta = direction * speed;
+                initialDelta.y = 0.0f;
+
+                auto spawned = spawnEmptyMinecart(region, spawnPos, initialDelta);
+                if (!spawned) {
+                    continue;
+                }
+
+                Minecart* cart = *spawned;
+                auto      cartId = cart->getOrCreateUniqueID();
+                setMinecartDelta(*cart, initialDelta);
+                rememberDirection(cartId, direction);
+                bindCartToRoute(cartId, std::string(routeView.routeId));
+
+                auto& state = mRouteStates[cartId];
+                state.remainingStopTicks = 0;
+                state.activePointIndex   = -1;
+                state.hasResumeDirection = false;
+                state.routeInitialized   = cfg.minecartRouteSequentialEnabled;
+                state.lastRoutePos       = cfg.minecartRouteSequentialEnabled ? prevRoutePos : -1;
+                state.routeDirection     = static_cast<int>(routePos) >= prevRoutePos ? 1 : -1;
+                state.routeId            = std::string(routeView.routeId);
+                state.insideLastTick.assign(points.size(), false);
+                state.insideLastTick[static_cast<size_t>(prevPointIndex)] = true;
+
+                mStationDispatchCooldowns[stationKey] = cooldownTicks;
+                dispatched = true;
+                break;
+            }
+        }
+        return true;
+    });
+}
+
 void MinecartController::onLevelTick(ll::event::world::LevelTickEvent& event) {
     auto const& cfg = ConfigManager::getInstance().get();
+    if (cfg.minecartStationAutoDispatchEnabled) {
+        onStationDispatchTick(event.level());
+    }
+
     if (!cfg.minecartAutoPilotEnabled || !cfg.minecartKeepTickingWithoutPlayers) {
         return;
     }
@@ -495,6 +867,118 @@ std::optional<Vec3> MinecartController::tryGetRememberedDirection(ActorUniqueID 
         return it->second;
     }
     return std::nullopt;
+}
+
+void MinecartController::bindCartToRoute(ActorUniqueID const& id, std::string const& routeId) {
+    if (routeId.empty()) {
+        mCartRouteBindings.erase(id);
+        return;
+    }
+
+    mCartRouteBindings[id] = routeId;
+    if (auto it = mRouteStates.find(id); it != mRouteStates.end()) {
+        it->second.routeInitialized = false;
+        it->second.lastRoutePos     = -1;
+        it->second.routeDirection   = 1;
+        it->second.routeId          = routeId;
+        it->second.insideLastTick.clear();
+    }
+}
+
+void MinecartController::unbindCartRoute(ActorUniqueID const& id) {
+    mCartRouteBindings.erase(id);
+    if (auto it = mRouteStates.find(id); it != mRouteStates.end()) {
+        it->second.routeInitialized = false;
+        it->second.lastRoutePos     = -1;
+        it->second.routeDirection   = 1;
+        it->second.routeId.clear();
+        it->second.insideLastTick.clear();
+    }
+}
+
+std::optional<std::string> MinecartController::tryGetBoundRouteId(ActorUniqueID const& id) const {
+    if (auto it = mCartRouteBindings.find(id); it != mCartRouteBindings.end()) {
+        return it->second;
+    }
+    return std::nullopt;
+}
+
+void MinecartController::clearRouteBindingsByRouteId(std::string const& routeId) {
+    if (routeId.empty()) {
+        return;
+    }
+
+    for (auto it = mCartRouteBindings.begin(); it != mCartRouteBindings.end();) {
+        if (it->second == routeId) {
+            auto stateIt = mRouteStates.find(it->first);
+            if (stateIt != mRouteStates.end()) {
+                stateIt->second.routeInitialized = false;
+                stateIt->second.lastRoutePos     = -1;
+                stateIt->second.routeDirection   = 1;
+                stateIt->second.routeId.clear();
+                stateIt->second.insideLastTick.clear();
+            }
+            it = mCartRouteBindings.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool MinecartController::bindNearestMinecartToRoute(
+    Actor&          actor,
+    std::string const& routeId,
+    float           radius,
+    ActorUniqueID*  outId
+) {
+    if (routeId.empty()) {
+        return false;
+    }
+
+    auto nearest = findNearestMinecart(actor, radius);
+    if (!nearest) {
+        return false;
+    }
+
+    ActorUniqueID id = (*nearest)->getOrCreateUniqueID();
+    bindCartToRoute(id, routeId);
+    if (outId) {
+        *outId = id;
+    }
+    return true;
+}
+
+bool MinecartController::unbindNearestMinecartRoute(Actor& actor, float radius, ActorUniqueID* outId) {
+    auto nearest = findNearestMinecart(actor, radius);
+    if (!nearest) {
+        return false;
+    }
+
+    ActorUniqueID id = (*nearest)->getOrCreateUniqueID();
+    unbindCartRoute(id);
+    if (outId) {
+        *outId = id;
+    }
+    return true;
+}
+
+bool MinecartController::getNearestMinecartRoute(
+    Actor&                 actor,
+    float                  radius,
+    std::optional<std::string>& outRouteId,
+    ActorUniqueID*         outId
+) const {
+    auto nearest = findNearestMinecart(actor, radius);
+    if (!nearest) {
+        return false;
+    }
+
+    ActorUniqueID id = (*nearest)->getOrCreateUniqueID();
+    outRouteId       = tryGetBoundRouteId(id);
+    if (outId) {
+        *outId = id;
+    }
+    return true;
 }
 
 } // namespace my_mod

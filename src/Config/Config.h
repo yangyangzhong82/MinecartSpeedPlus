@@ -17,6 +17,12 @@ struct MinecartStopPoint {
     bool  horizontalOnly = true; // 仅按 XZ 判断距离
 };
 
+struct MinecartRouteLine {
+    bool                           enabled = true;
+    std::string                    routeId = "default";
+    std::vector<MinecartStopPoint> points;
+};
+
 struct Config {
     int              version  = 1;
     ll::io::LogLevel logLevel = ll::io::LogLevel::Info;
@@ -42,6 +48,19 @@ struct Config {
     bool minecartKeepTickingWithoutPlayers = false;
     int  minecartTickingAreaRefreshTicks   = 100;
 
-    bool                          minecartRouteStopEnabled = false;
-    std::vector<MinecartStopPoint> minecartStopPoints;
+    bool  minecartRouteStopEnabled         = false;
+    bool  minecartRouteSequentialEnabled   = true;
+    bool  minecartRouteSingleDirection     = true;
+    bool  minecartRouteClearMinecartAtEnd  = true;
+    bool  minecartStationAutoDispatchEnabled = false;
+    float minecartStationDetectRadius        = 6.0f;
+    float minecartStationCartCheckRadius     = 6.0f;
+    int   minecartStationDispatchCooldownTicks = 100;
+
+    std::string minecartDefaultRouteId         = "default";
+    std::string minecartEditingRouteId         = "default";
+    bool        minecartUnboundUseDefaultRoute = true;
+
+    // 多线路配置：每条线路都有独立 routeId 和站点序列
+    std::vector<MinecartRouteLine> minecartRoutes;
 };
